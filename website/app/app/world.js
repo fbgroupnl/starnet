@@ -1554,6 +1554,7 @@ const World = (() => {
 
   function init(canvas) {
     cv = canvas; ctx = cv.getContext('2d');
+    resolveRenderMode();   // LOW POWER FLOOR: AUTO reads LiteFx's boot verdict now (its GPU probe re-resolves via liteFxChanged)
     resize();
     camUserAt = performance.now();   // boot / a new agent re-arms the cinecam idle clock — the director never fires into a fresh floor
     // resize() preserves the current view (centre-anchored) — never re-fit here, or every
@@ -2010,8 +2011,36 @@ const World = (() => {
   }
   // the still pace applies: the last verdict was still, no caller cap, no hand on the camera, and no known change is due yet
   function stillPaced(now) { return stillNow && !frameCapMs && now >= motionUntil && now < stillDue; }
+  /* LOW POWER FLOOR (2026-12-14; why and who: litefx.js header, `floor`). On a SOFTWARE renderer every draw and the
+     full-screen post chain (bloom, the warp's per-frame WebGL upload or CPU LUT, the CRT pass) are CPU work. Measured on the
+     seeded demo, headless Chromium + SwiftShader, 1600x1000 DPR 1, renderer + GPU process over 60 s: 173.5 CPU-s idle and
+     170.7 with a crew run before; 19.6 and 49.2 with LOW POWER. While on (and only then): postFxOn() skips the post chain
+     (and the pointer maths that undo the curve), and lowPaceMs caps the pace at 20 draws/s moving, 30 while the hand pans,
+     5 still or unfocused — a ceiling like every tier (a caller cap and the FRAME BUDGET still apply; simSlices keeps real
+     time). Settings › POWER › FLOOR RENDERING picks AUTO (LiteFx.state().floor), FULL or LOW POWER; a real GPU on AUTO
+     keeps every shipped tier (Andrew 2026-10-13: 60 visible, 144 panning) and the full tube. */
+  const PACE_LOW_MS = 1000 / 20, PACE_LOW_HAND_MS = 1000 / 30, PACE_LOW_STILL_MS = 1000 / 5, PACE_LOW_BLUR_MS = 1000 / 5;
+  const RENDER_MODES = ['auto', 'full', 'low'];
+  let renderPref = 'auto', lowPower = false, lowPowerWhy = '';
+  function resolveRenderMode() {
+    let lite = null;
+    try { lite = renderPref === 'auto' && typeof LiteFx !== 'undefined' && LiteFx.state ? LiteFx.state() : null; } catch (_) {}
+    const was = lowPower;
+    lowPower = renderPref === 'low' || !!(lite && lite.floor);
+    lowPowerWhy = renderPref === 'low' ? 'setting' : lowPower ? String((lite.why && lite.why[0]) || 'software-renderer') : '';
+    if (was !== lowPower) motionWake();   // the next frame judges itself under the new pace (and drops a pending low-rate wait)
+    return lowPower;
+  }
+  function setRenderMode(pref) { renderPref = RENDER_MODES.indexOf(pref) >= 0 ? pref : 'auto'; resolveRenderMode(); return renderMode(); }
+  function renderMode() { return { pref: renderPref, lowPower, why: lowPowerWhy || null }; }
+  // the post chain runs: not LOW POWER, and not the internal no-scan verification flag (scripts/verify-stars2.mjs)
+  function postFxOn() { return !lowPower && !(typeof document !== 'undefined' && document.body && document.body.classList.contains('no-scan')); }
+  function lowPaceMs(now) {
+    return !pageFocused() ? PACE_LOW_BLUR_MS : now < motionUntil ? PACE_LOW_HAND_MS : stillPaced(now) ? PACE_LOW_STILL_MS : PACE_LOW_MS;
+  }
   function paceMs(now) {
-    const base = frameCapMs ? Math.max(frameCapMs, PACE_VISIBLE_MS) : now < motionUntil ? PACE_MOTION_MS : stillPaced(now) ? PACE_STILL_MS : PACE_VISIBLE_MS;
+    let base = frameCapMs ? Math.max(frameCapMs, PACE_VISIBLE_MS) : now < motionUntil ? PACE_MOTION_MS : stillPaced(now) ? PACE_STILL_MS : PACE_VISIBLE_MS;
+    if (lowPower) base = Math.max(base, lowPaceMs(now));
     return Math.max(base, budgetMs());
   }
   function cancelScheduled() {
@@ -2070,8 +2099,9 @@ const World = (() => {
   function renderPace() {
     const now = performance.now(), pace = running ? paceMs(now) : 0, still = running && stillPaced(now);
     return { running, focused: pageFocused(), motion: now < motionUntil, paceMs: +pace.toFixed(1), vsyncMs: +vsyncMs.toFixed(2),
-      mode: !running ? 'stopped' : frameCapMs ? 'capped' : pace < PACE_VISIBLE_MS - 0.5 ? 'motion' : still && pace < PACE_STILL_MS + 0.5 ? 'still'
+      mode: !running ? 'stopped' : frameCapMs ? 'capped' : lowPower ? 'low' : pace < PACE_VISIBLE_MS - 0.5 ? 'motion' : still && pace < PACE_STILL_MS + 0.5 ? 'still'
         : pace > PACE_VISIBLE_MS + 0.5 ? 'budget' : 'visible',
+      lowPower,   // LOW POWER FLOOR: the low pace tier and no post chain (renderMode() says why)
       still: stillNow, stillWhy: stillWhy || null, stillDueMs: stillDue < Infinity ? Math.max(0, Math.round(stillDue - now)) : null,
       stillFrames, stillWhyCounts: Object.assign({}, stillWhyN),   // cumulative: a bench window's still share and what kept it moving
       stillLife, lifeFrames,   // CREW LIFE: crewmates wandering on the last still frame · cumulative still frames drawn with crew life moving
@@ -2791,7 +2821,7 @@ const World = (() => {
   // Output pixel -> pre-CRT scene pixel. Match the renderer's six-step inverse,
   // including overscan, BEFORE undoing the camera. Drag deltas remain screen-space.
   function uncurvePoint(c) {
-    if (CRT.curve <= 0 || document.body.classList.contains('no-scan')) return c;
+    if (CRT.curve <= 0 || !postFxOn()) return c;
     const hw = cv.width / 2, hh = cv.height / 2, over = overAmt(), k = Math.max(0, +CRT.curve || 0);
     const nx = (c.x - hw) / hw / over, ny = (c.y - hh) / hh / over;
     const ro = Math.hypot(nx, ny);
@@ -2807,7 +2837,7 @@ const World = (() => {
     return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && x < cv.width && y >= 0 && y < cv.height ? { x, y } : null;
   }
   function curvePoint(c) {
-    if (CRT.curve <= 0 || document.body.classList.contains('no-scan')) return c;
+    if (CRT.curve <= 0 || !postFxOn()) return c;
     const hw = cv.width / 2, hh = cv.height / 2;
     const nx = (c.x - hw) / hw, ny = (c.y - hh) / hh;
     const f = (1 - Math.max(0, +CRT.curve || 0) * (nx * nx + ny * ny)) * overAmt();
@@ -7921,12 +7951,12 @@ const World = (() => {
     _scanCv = pc; _scanKey = key;
     return _scanCv;
   }
-  // The station's own CRT is NOT user-optional — the feed is a tube, and the Appearance dial only
-  // thins the screen-space glass over the HTML (style.css body.crt-dull). `no-scan` remains the one
-  // and only suppressor here, and it is internal: scripts/verify-stars2.mjs sets it to flatten the
-  // feed for star-pixel checks. Do not wire a settings class into this pass.
+  // The station's own CRT is NOT a look option — the feed is a tube, and the Appearance dial only
+  // thins the screen-space glass over the HTML (style.css body.crt-dull). postFxOn() is the only
+  // suppressor: `no-scan` (internal, scripts/verify-stars2.mjs) and the LOW POWER FLOOR (a performance
+  // mode for software rendering). Do not wire an appearance class into this pass.
   function drawCRT(now) {
-    if (!cv || document.body.classList.contains('no-scan')) return;
+    if (!cv || !postFxOn()) return;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const W = cv.width, H = cv.height;
@@ -8053,7 +8083,7 @@ const World = (() => {
   }
   function drawCurve(now) {
     _glPostDone = false;
-    if (!cv || (CRT.curve <= 0 && !sharpAmt()) || document.body.classList.contains('no-scan')) {
+    if (!cv || (CRT.curve <= 0 && !sharpAmt()) || !postFxOn()) {
       if (_glGraded) { _glGraded = false; if (cv && cv.classList) cv.classList.remove('stage-gl-graded'); }
       return;
     }
@@ -8321,7 +8351,7 @@ const World = (() => {
   let _blA = null, _blB = null, _blCtxA = null, _blCtxB = null, _blFrame = 0, _blFresh = false;
   function drawBloom(now) {
     const k = +CRT.bloom;
-    if (!cv || !(k > 0.001) || document.body.classList.contains('no-scan')) return;
+    if (!cv || !(k > 0.001) || !postFxOn()) return;
     const W = cv.width, H = cv.height;
     if (W < 16 || H < 16) return;
     const S = 5, bw = Math.max(3, Math.ceil(W / S)), bh = Math.max(3, Math.ceil(H / S));
@@ -12720,7 +12750,9 @@ const World = (() => {
     }
     return api;
   }
-  return wakeOnCall({ init, rebake, invalidatePropShadows, setStageOccluded, frameReviewRoom, renderStill, renderStillOfTiles, crewFrames, crt: CRT, renderPace, slagLog: () => (slaglog ? slaglog.recent() : []),
+  return wakeOnCall({ init, rebake, invalidatePropShadows, setStageOccluded, frameReviewRoom, renderStill, renderStillOfTiles, crewFrames, crt: CRT, renderPace,
+    // LOW POWER FLOOR: Settings › POWER › FLOOR RENDERING sets the preference; LiteFx calls liteFxChanged when its GPU probe lands
+    setRenderMode, renderMode, liteFxChanged: () => { resolveRenderMode(); }, slagLog: () => (slaglog ? slaglog.recent() : []),
     // STILL WAKE: voice.js flips Voice.isSpeaking / isListening from audio and STT callbacks between frames (the hero's talk
     // track, the listening ring, a voice-held bubble) — it calls this on every flip so the change lands on the next vsync
     voiceChanged: () => { motionWake(); },

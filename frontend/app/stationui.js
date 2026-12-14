@@ -115,7 +115,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
   // panelBright (−100…100, default 0) is the tube's BRIGHTNESS knob: above 0 it lifts the panel glass's black
   // level toward the phosphor colour (never toward white); below 0 it takes the panels DOWN toward true black
   // (Andrew 10-01: "it doesnt get dark enough"). 0 = the shipped look, untouched.
-  function defaults() { return { theme: 'amber', themeHue: 35, themeSat: 100, themeGlow: 100, panelBright: 0, roomLighting: 0, textScale: 0, flicker: true, crtGlass: 'full', staticLevel: 100, sound: true, soundHum: true, soundHeartbeat: true, hints: true, backdrop: 'void', sessionRow: 'compact', keepComputerAwake: false, notifyPrefs: notifyDefaults() }; }
+  function defaults() { return { theme: 'amber', themeHue: 35, themeSat: 100, themeGlow: 100, panelBright: 0, roomLighting: 0, textScale: 0, flicker: true, crtGlass: 'full', staticLevel: 100, sound: true, soundHum: true, soundHeartbeat: true, hints: true, backdrop: 'void', sessionRow: 'compact', keepComputerAwake: false, floorRender: 'auto', notifyPrefs: notifyDefaults() }; }
   // ROOM LIGHT is a 0–100 slider (Andrew 10-10: "maybe we should have adjustable lighting setting?").
   // 0 is the approved station, untouched, and the default. Ambient alone barely moved the screen (the old
   // HIGH chip measured +3% over LOW, 10-10 player report: "high lighting but still too dark"): WorldLight's
@@ -218,6 +218,15 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
     ['inbox', 'INBOX', 'agent name, wrapping title, and the latest message'],
   ];
   function resolveSessionRow(v) { return ROW_STEPS.some(([id]) => id === v) ? v : 'compact'; }
+  // FLOOR RENDERING, a POWER setting (world.js LOW POWER FLOOR): AUTO = low power only where LiteFx sees software rendering
+  const FLOOR_STEPS = [['auto', 'AUTO', 'low power only when this machine draws in software (no GPU), the full floor everywhere else'],
+    ['full', 'FULL', 'always the full floor: bloom, the curved tube, scanlines, up to 60 draws/s (144 while panning)'],
+    ['low', 'LOW POWER', 'flat picture without bloom, curve or scanlines; 20 draws/s while things move, 5/s when still or in the background']];
+  function resolveFloorRender(v) { return FLOOR_STEPS.some(([id]) => id === v) ? v : 'auto'; }
+  function floorRenderNow() {   // what the floor is really doing, from World's own readout (never from the setting alone)
+    let m = null; try { m = typeof World !== 'undefined' && World.renderMode ? World.renderMode() : null; } catch (_) {}
+    return !m ? '' : !m.lowPower ? 'Now: full floor.' : 'Now: low power' + (m.why === 'setting' ? '.' : m.why === 'no-webgl' ? ' (no WebGL on this machine).' : ' (this machine draws in software).');
+  }
   // P1-8 notification preferences: per-category on/off + a notification sound toggle. Every category defaults ON
   // (no silent regression); each is HONORED at emit time in notify() below (a decorative toggle would be a bug).
   function notifyDefaults() { return { runComplete: true, needsApproval: true, cronDigest: true, sound: true }; }
@@ -499,6 +508,7 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
       if (SFX.setAmbience) SFX.setAmbience(s.soundHum, s.soundHeartbeat);
     }
     syncKeepAwake(!!s.keepComputerAwake);
+    if (typeof World !== 'undefined' && World.setRenderMode) World.setRenderMode(resolveFloorRender(s.floorRender));
   }
 
   function syncKeepAwake(enabled, opts) {
@@ -8298,7 +8308,8 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
         sessionRow: store.settings.sessionRow,
         flicker: store.settings.flicker, crtGlass: store.settings.crtGlass,
         staticLevel: store.settings.staticLevel,
-        sound: store.settings.sound, soundHum: store.settings.soundHum, soundHeartbeat: store.settings.soundHeartbeat, hints: store.settings.hints, keepComputerAwake: store.settings.keepComputerAwake
+        sound: store.settings.sound, soundHum: store.settings.soundHum, soundHeartbeat: store.settings.soundHeartbeat, hints: store.settings.hints, keepComputerAwake: store.settings.keepComputerAwake,
+        floorRender: store.settings.floorRender
       }, notifyPrefs: Object.assign({}, store.settings.notifyPrefs || notifyDefaults()) };
       try { if (typeof AutonomyStore !== 'undefined' && AutonomyStore.exportState) out.autonomy = AutonomyStore.exportState(); } catch (_) {}
       return out;
@@ -8771,6 +8782,11 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
       // "POWER" — this header held only KEEP COMPUTER AWAKE, so "SCHEDULED TASKS" mislabelled it.
       '<h4 class="ms-h">POWER</h4>' +
       '<label class="set-row"><input type="checkbox" id="set-awake" ' + (awakeChecked ? 'checked' : '') + (awakeDesktop ? '' : ' disabled') + '> KEEP COMPUTER AWAKE <span class="dim">— ' + (awakeDesktop ? 'prevent idle sleep while StarNet is open' : 'desktop app only') + '</span></label>' +
+      '<div class="set-row"><span>FLOOR RENDERING</span> <span class="dim">— LOW POWER draws a flat floor less often, for machines without a graphics card</span></div>' +
+      '<div class="set-themes" id="set-floorrender">' +
+      FLOOR_STEPS.map(([v, name, why]) => { const on = resolveFloorRender(s.floorRender) === v; return '<button class="set-theme ' + (on ? 'sel' : '') + '" aria-pressed="' + on + '" data-floor="' + v + '" title="' + why + '">' + name + '</button>'; }).join('') +
+      '</div>' +
+      '<p class="mc-hint" id="set-floorrender-now" aria-live="polite">' + esc(floorRenderNow()) + '</p>' +
       // Lane 4D — native startup/tray choices + the honest background-lifecycle explainer. All controls are
       // desktop-only; they stay disabled and the line names the browser reality otherwise. The explainer
       // is filled live from the tray supervisor's REAL armed state (wireLifecycle) so it never over-claims.
@@ -9160,6 +9176,13 @@ const StationUI = typeof document === 'undefined' ? {} : (() => {
         flashSaved(appMsg());
       }));
     }
+    // FLOOR RENDERING chips — same instant-apply + persist idiom as CRT GLASS; the line under them reads World back
+    const frChips = host.querySelectorAll('#set-floorrender [data-floor]');
+    frChips.forEach(b => b.addEventListener('click', () => {
+      s.floorRender = resolveFloorRender(b.dataset.floor); applySettings(); save(); sfx('click');
+      frChips.forEach(x => { const on = x.dataset.floor === s.floorRender; x.classList.toggle('sel', on); x.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+      const now = host.querySelector('#set-floorrender-now'); if (now) now.textContent = floorRenderNow();
+    }));
     const awakeToggle = host.querySelector('#set-awake');
     if (awakeToggle) awakeToggle.addEventListener('change', ev => {
       const desired = !!ev.target.checked;

@@ -37,7 +37,7 @@ const code = strip(world);
 // ---- the lifted source --------------------------------------------------------------------------------------------
 const pFrom = world.indexOf('  const PACE_VISIBLE_MS'), pTo = world.indexOf('  function renderPace()');
 const vFrom = world.indexOf('  /* STILL VERDICT'), vTo = world.indexOf('  // ---- end STILL VERDICT');
-A.ok(pFrom > 0 && pTo > pFrom && pTo - pFrom < 16000, 'world.js carries the RENDER PACING block before renderPace()');   // a slicing sanity bound (+ THE TIMER MARGIN)
+A.ok(pFrom > 0 && pTo > pFrom && pTo - pFrom < 20000, 'world.js carries the RENDER PACING block before renderPace()');   // a slicing sanity bound (+ THE TIMER MARGIN, + LOW POWER FLOOR)
 A.ok(vFrom > pTo && vTo > vFrom && vTo - vFrom < 28000, 'world.js carries the STILL VERDICT block after renderPace()');   // a slicing sanity bound (+ CREW LIFE)
 const renderPaceSrc = A.fnBody(world, '  function renderPace()');
 const frameSrc = A.fnBody(code, 'function frame(now, force)');

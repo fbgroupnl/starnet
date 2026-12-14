@@ -45,6 +45,18 @@ A.eq(d({ cores: 2, mac: true, renderer: 'Intel HD Graphics 5000 OpenGL Engine', 
 A.eq(d({ cores: 2, webgl: false, override: 'full' }), [false, false, false], '?fx=full wins over every weak signal');
 A.eq(d({ cores: 16, renderer: NVIDIA, automation: true, override: 'lite' }), [true, true, true], '?fx=lite wins, automation included (perf probes)');
 A.ok(L.decide({ cores: 4, mac: true, renderer: 'Intel Iris Pro OpenGL Engine', reducedMotion: true }).why.join() === 'intel-mac-gpu,cores<=4,reduced-motion', 'why names every reason, in order');
+// floor: the LOW POWER FLOOR's AUTO signal (world.js) — a page that renders in software, and nothing broader
+const fl = s => L.decide(s).floor;
+A.eq(fl({ cores: 16, renderer: 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)' }), true, 'floor: SwiftShader');
+A.eq(fl({ cores: 2, renderer: 'ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0, D3D11)' }), true, 'floor: WARP on a GPU-less Windows VM');
+A.eq(fl({ cores: 16, webgl: false }), true, 'floor: no WebGL at all');
+A.eq(fl({ cores: 16, renderer: NVIDIA, caveat: true }), true, 'floor: a major-performance-caveat context');
+A.eq(fl({ cores: 16, renderer: NVIDIA }), false, 'floor: a real GPU keeps the full floor');
+A.eq(fl({ cores: 4, mac: true, renderer: 'Apple GPU' }), false, 'floor: 4 CPUs is weak for the glass, not a software floor');
+A.eq(fl({ cores: 8, mac: true, renderer: 'Intel Iris Pro OpenGL Engine' }), false, 'floor: an Intel Mac GPU is real hardware');
+A.eq(fl({ cores: 16, renderer: NVIDIA, strained: true }), false, 'floor: a strained floor on a real GPU keeps its pace');
+A.eq(fl({ cores: 2, webgl: false, automation: true }), false, 'floor: automation keeps the shipped floor');
+A.eq([fl({ cores: 16, renderer: NVIDIA, override: 'lite' }), fl({ webgl: false, override: 'full' })], [true, false], 'floor: ?fx=lite forces it, ?fx=full never');
 A.eq(L.heavyPace({ strained: true, drawCostMs: 2 }), true, 'a strained floor is heavy');
 A.eq(L.heavyPace({ strained: false, drawCostMs: L.HEAVY_DRAW_MS }), true, 'a draw that costs a whole 60 Hz frame is heavy');
 A.eq(L.heavyPace({ strained: false, drawCostMs: 3 }), false, 'a cheap floor is not');
@@ -55,7 +67,7 @@ A.ok(L.HOLD_MS > 16 && L.HOLD_MS < 250, 'the hold outlasts the gap between wheel
 function page(opts = {}) {
   const listeners = {}, classes = new Set(), yields = [], idle = [];
   const on = (target) => (type, fn, o) => { (listeners[target + ':' + type] = listeners[target + ':' + type] || []).push({ fn, capture: !!(o && o.capture), passive: !!(o && o.passive) }); };
-  let renderer = opts.renderer || '', made = 0, lost = 0;
+  let renderer = opts.renderer || '', made = 0, lost = 0, worldTold = 0;
   const document = {
     body: { classList: { toggle: (c, v) => { if (v) classes.add(c); else classes.delete(c); }, contains: c => classes.has(c) } },
     addEventListener: on('document'),
@@ -72,13 +84,13 @@ function page(opts = {}) {
     performance: { now: () => now },
     requestIdleCallback: fn => idle.push(fn),
     URLSearchParams, setTimeout: fn => idle.push(fn),
-    World: { yieldToUi: ms => yields.push(ms), renderPace: () => Object.assign({}, pace) },
+    World: { yieldToUi: ms => yields.push(ms), renderPace: () => Object.assign({}, pace), liteFxChanged: () => { worldTold++; } },
   };
   ctx.window.addEventListener = on('window');
   vm.runInNewContext(SRC + '\nthis.LiteFx = LiteFx;', ctx);
   const fire = (target, type, ev) => { for (const l of listeners[target + ':' + type] || []) l.fn(ev); };
   const el = (tag, inStage) => ({ tagName: tag, closest: sel => (sel === '#stage-wrap' && inStage ? {} : null) });
-  return { ctx, classes, yields, idle, fire, el, listeners, pace, tick: ms => { now += ms; }, gpu: () => ({ made, lost }), setRenderer: r => { renderer = r; } };
+  return { ctx, classes, yields, idle, fire, el, listeners, pace, tick: ms => { now += ms; }, gpu: () => ({ made, lost }), setRenderer: r => { renderer = r; }, told: () => worldTold };
 }
 
 { // automation: nothing changes, nothing is held, no GPU probe is even scheduled
@@ -143,6 +155,16 @@ function page(opts = {}) {
   A.ok(p.classes.has('sn-lite-glass'), 'an Intel GPU on a Mac → lite glass once the probe has run');
   p.fire('window', 'wheel', { target: p.el('DIV') });
   A.eq(p.yields.length, 1, '...and the hold');
+}
+{ // a GPU-less VM with 2 CPUs: WEAK at boot by its CPU count, and still probed, because only the renderer tells the floor
+  const p = page({ nav: { hardwareConcurrency: 2 }, renderer: 'ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11 vs_5_0 ps_5_0, D3D11)' });
+  A.ok(p.classes.has('sn-lite-glass'), '2 CPUs → lite glass at boot');
+  A.eq(p.ctx.LiteFx.state().floor, false, '...but no software floor before the GPU is known');
+  A.eq(p.idle.length, 1, 'a machine already weak by its CPU count still gets the GPU probe');
+  const before = p.told();
+  p.idle.shift()();
+  A.eq(p.ctx.LiteFx.state().floor, true, 'the probe finds WARP → the floor goes LOW POWER on AUTO');
+  A.ok(p.told() > before, 'World is told when the verdict changes after boot (World.liteFxChanged)');
 }
 { // OS asks
   const p = page({ media: { '(prefers-reduced-transparency: reduce)': true } });

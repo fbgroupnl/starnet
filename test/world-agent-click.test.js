@@ -52,10 +52,10 @@ A.eq(readWorld('website/app'), worldSrc, 'website world.js mirrors the productio
 /* Curve regression: execute the real input conversion against independently projected
    visible points. CSS size/backing size, camera pan/zoom and both CRT presets vary. */
 const vm = require('node:vm');
-const mapping = ['toCanvas', 'uncurvePoint', 'curvePoint', 'toWorld', 'overAmt']
+const mapping = ['toCanvas', 'uncurvePoint', 'curvePoint', 'toWorld', 'overAmt', 'postFxOn']
   .map(name => A.fnBody(worldSrc, 'function ' + name + '(')).join('\n');
 const sandbox = {
-  CRT: { curve: .09, over: 1.2 },
+  CRT: { curve: .09, over: 1.2 }, lowPower: false,   // the LOW POWER FLOOR flag postFxOn() reads
   document: { body: { classList: { contains: () => false } } },
   cv: { width: 1600, height: 900, getBoundingClientRect: () => ({ left: 37, top: 83, width: 800, height: 450 }) },
   panX: 125, panY: -63, scale: .8,
@@ -78,6 +78,9 @@ for (const [curve, over] of [[.09,1.2],[.04,1.08],[0,1.2]]) {
 sandbox.CRT.curve=.09; sandbox.CRT.over=1.2;
 sandbox.document.body.classList.contains=()=>true;
 A.eq(JSON.stringify(sandbox.uncurvePoint({x:120,y:170})), JSON.stringify({x:120,y:170}), 'no-scan bypasses curve and overscan');
+sandbox.document.body.classList.contains=()=>false; sandbox.lowPower=true;
+A.eq(JSON.stringify(sandbox.uncurvePoint({x:120,y:170})), JSON.stringify({x:120,y:170}), 'the LOW POWER FLOOR (no warp drawn) bypasses curve and overscan too');
+sandbox.lowPower=false; sandbox.document.body.classList.contains=()=>true;
 sandbox.document.body.classList.contains=()=>false;
 sandbox.CRT.curve=.04; sandbox.CRT.over=1;
 A.eq(sandbox.uncurvePoint({x:0,y:0}),null,'black CRT corner cannot select an invisible body');

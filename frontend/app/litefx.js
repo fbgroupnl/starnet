@@ -27,6 +27,12 @@
        already costs a whole 60 Hz frame (World.renderPace(): strained, or drawCostMs >= HEAVY_DRAW_MS). A STRAINED floor is a
        struggling machine, so it also turns the glass down for the rest of the session (sticky: the strain probe flips back
        and forth by design, the panels must not).
+     · floor — a SOFTWARE renderer (SwiftShader, WARP's "Microsoft Basic Render Driver", llvmpipe, a major-performance-
+       caveat context) or no WebGL at all. Narrower than WEAK on purpose: an old Intel GPU or a 4-core CPU is real
+       hardware and keeps the floor's full look and pace. On a software renderer the floor's full-screen post chain
+       (bloom, the barrel warp's per-frame WebGL upload, the CRT pass) and its 60 draws/s run on the CPU — a GPU-less
+       Windows VM spent ~16,000 CPU-seconds in 19 h on the WebView2 renderer + software GPU process. World reads this
+       (World.renderMode, its LOW POWER floor) unless Settings › POWER › FLOOR RENDERING says otherwise.
    Automation (navigator.webdriver — the headless QA harness and the demo recorder) keeps the shipped look, so screenshots
    stay comparable. ?fx=lite or ?fx=full forces either way (QA, perf probes), like ?glass=0.
    NETWORK: none. The GPU name is read from a throwaway 1x1 WebGL context, released at once, and never leaves the page. */
@@ -43,9 +49,9 @@ const LiteFx = (() => {
   /** Pure: the browser's signals → what to turn down, and why. */
   function decide(sig) {
     const s = sig || {};
-    if (s.override === 'full') return { glass: false, hold: false, weak: false, why: ['override:full'] };
-    if (s.override === 'lite') return { glass: true, hold: true, weak: true, why: ['override:lite'] };
-    if (s.automation) return { glass: false, hold: false, weak: false, why: ['automation'] };
+    if (s.override === 'full') return { glass: false, hold: false, weak: false, floor: false, why: ['override:full'] };
+    if (s.override === 'lite') return { glass: true, hold: true, weak: true, floor: true, why: ['override:lite'] };
+    if (s.automation) return { glass: false, hold: false, weak: false, floor: false, why: ['automation'] };
     const r = String(s.renderer || ''), why = [];
     if (s.webgl === false) why.push('no-webgl');
     else if (s.caveat || SOFTWARE_RE.test(r)) why.push('software-renderer');
@@ -53,10 +59,10 @@ const LiteFx = (() => {
     else if (OLD_INTEL_HD_RE.test(r)) why.push('old-intel-gpu');
     if (s.cores > 0 && s.cores <= 4) why.push('cores<=4');
     if (s.strained) why.push('strained-floor');
-    const weak = why.length > 0;
+    const weak = why.length > 0, floor = why[0] === 'no-webgl' || why[0] === 'software-renderer';
     if (s.reducedTransparency) why.push('reduced-transparency');
     if (s.reducedMotion) why.push('reduced-motion');
-    return { glass: weak || !!s.reducedTransparency, hold: weak || !!s.reducedMotion, weak, why };
+    return { glass: weak || !!s.reducedTransparency, hold: weak || !!s.reducedMotion, weak, floor, why };
   }
 
   /** Pure: does a floor readout (World.renderPace()) say a draw already costs a whole frame? */
@@ -101,11 +107,13 @@ const LiteFx = (() => {
     return out;
   }
 
-  let sig = {}, state = { glass: false, hold: false, weak: false, why: [] }, holds = 0, probed = false;
+  let sig = {}, state = { glass: false, hold: false, weak: false, floor: false, why: [] }, holds = 0, probed = false;
   let heavyAt = -Infinity, heavyMemo = false, gestureAt = -Infinity, pressed = false;
   function apply() {
     state = decide(sig);
     try { document.body.classList.toggle('sn-lite-glass', state.glass); } catch (_) {}
+    // the GPU probe lands after World has booted: tell the floor, which resolves its AUTO render mode from state.floor
+    try { if (typeof World !== 'undefined' && typeof World.liteFxChanged === 'function') World.liteFxChanged(); } catch (_) {}
   }
   function now() { return typeof performance !== 'undefined' ? performance.now() : Date.now(); }
   // the floor's own measurement, read when a scroll happens (a struggling floor counts whatever the hardware looked like)
@@ -145,8 +153,10 @@ const LiteFx = (() => {
       window.addEventListener('keydown', onKey, opt);
       for (const t of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(t, onRelease, opt);
     } catch (_) {}
-    // the GPU probe waits for the boot to settle; a decision it cannot change (forced, automation, already weak) skips it
-    if (sig.override || sig.automation || state.weak) return;
+    // the GPU probe waits for the boot to settle; a decision it cannot change (forced, automation) skips it. A machine
+    // already WEAK by its CPU count is still probed: only the renderer can tell the floor it is drawing in software
+    // (a GPU-less VM commonly reports 2-4 CPUs)
+    if (sig.override || sig.automation) return;
     const run = () => { if (probed) return; probed = true; Object.assign(sig, probeGpu()); apply(); };
     try { if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 4000 }); else setTimeout(run, 1500); } catch (_) {}
   }
